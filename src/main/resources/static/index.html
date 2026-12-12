@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>服装租赁平台</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f3ed;color:#332b24;font:16px/1.55 system-ui,sans-serif}
+main{width:min(1050px,100% - 32px);margin:36px auto}h1{font-size:clamp(30px,7vw,49px);margin:0 0 14px}h2{font-size:20px;margin:0 0 12px}
+header,nav,form,.actions{display:flex;gap:9px;flex-wrap:wrap;align-items:end}header{align-items:center;justify-content:space-between}
+section,article{background:white;border:1px solid #e5dbce;border-radius:12px;padding:16px;margin:14px 0}article{background:#fcfaf7}
+label{display:grid;gap:4px}button,select,input,textarea{font:inherit;color:inherit;background:white;border:1px solid #b9a895;border-radius:7px;padding:7px 10px}
+textarea{max-width:100%;resize:vertical}button{cursor:pointer}button:disabled{opacity:.55;cursor:default}
+.primary,button[aria-current=true]{background:#774426;color:white;border-color:#774426}.error{color:#a02432}
+pre{font:inherit;white-space:pre-wrap;overflow-wrap:anywhere;margin:6px 0 10px}p[role=status]{min-height:24px}[v-cloak]{display:none}
+</style>
+<main id="app" v-cloak>
+  <header>
+    <h1>服装租赁平台</h1>
+    <label>演示身份<select v-model="profileId" :disabled="busy" @change="changeProfile">
+      <option value="">请选择用户</option>
+      <option v-for="person in data.profiles" :value="person.id" :key="person.id">{{person.nickname}} · {{statuses[person.status]}}</option>
+    </select></label>
+  </header>
+  <nav aria-label="模块">
+    <button v-for="(item,key) in modules" :key="key" :aria-current="String(active===key)" :disabled="busy" @click="switchTab(key)">{{item.label}}</button>
+  </nav>
+  <p role="status" :class="{error:failed}">{{message}}</p>
+  <section v-if="active==='wallet_entries' && current">
+    <h2>模拟余额 {{money(current.balance)}}</h2>
+    <p>演示余额无需真实支付，提现只记账。</p>
+  </section>
+  <section v-if="module.fields.length">
+    <h2>{{editing?'编辑':module.action}} · {{module.label}}</h2>
+    <form @submit.prevent="save">
+      <label v-for="field in module.fields" :key="field.key">{{field.label}}
+        <select v-if="field.ref" v-model="draft[field.key]" required>
+          <option value="" disabled>请选择</option>
+          <option v-for="entry in data[field.ref]" :key="entry.id" :value="entry.id">{{entry.title||entry.name}}</option>
+        </select>
+        <select v-else-if="field.options" v-model="draft[field.key]" required>
+          <option value="" disabled>请选择</option><option v-for="(name,key) in field.options" :value="key" :key="key">{{name}}</option>
+        </select>
+        <textarea v-else-if="field.long" v-model.trim="draft[field.key]" :maxlength="field.max||500" required></textarea>
+        <input v-else v-model.trim="draft[field.key]" :type="field.type||'text'" :min="field.type==='number'?'0.01':undefined"
+          :step="field.type==='number'?'0.01':undefined" :maxlength="field.max||150" required>
+      </label>
+      <button class="primary" :disabled="busy">{{editing?'保存':module.action}}</button>
+      <button v-if="editing" type="button" :disabled="busy" @click="reset">取消编辑</button>
+    </form>
+  </section>
+  <section v-if="pending">
+    <h2>{{pending.title}}</h2>
+    <form @submit.prevent="savePending">
+      <label v-if="pending.kind==='review'">评分<select v-model.number="rating" required>
+        <option v-for="n in 5" :value="n" :key="n">{{n}} 星</option>
+      </select></label>
+      <label>{{pending.prompt}}<textarea v-model.trim="notes" maxlength="500" required></textarea></label>
+      <button class="primary" :disabled="busy">保存</button><button type="button" :disabled="busy" @click="pending=null">取消</button>
+    </form>
+  </section>
+  <section>
+    <h2>{{module.label}}列表</h2>
+    <label>筛选记录<input type="search" v-model.trim="filter"></label>
+    <p v-if="!visible.length">暂无匹配记录</p>
+    <article v-for="row in visible" :key="row.id">
+      <strong>{{summary(row)}}</strong>
+      <pre v-for="item in module.read" :key="item.key">{{item.label}} {{display(row,item)}}</pre>
+      <div class="actions">
+        <template v-if="module.catalog">
+          <button :disabled="busy" @click="edit(row)">编辑</button><button :disabled="busy" @click="remove(row)">删除</button>
+        </template>
+        <button v-if="active==='clothes'" :disabled="busy" @click="prefill('rentals','clothesId',row.id)">租这件</button>
+        <button v-if="active==='photographers'" :disabled="busy" @click="prefill('appointments','photographerId',row.id)">约拍</button>
+        <template v-if="active==='profiles' && row.status==='PENDING'">
+          <button :disabled="busy" @click="open('decision',row,true)">认证通过</button>
+          <button :disabled="busy" @click="open('decision',row,false)">驳回认证</button>
+        </template>
+        <button v-if="active==='profiles' && row.status==='REJECTED'" :disabled="busy" @click="open('reapply',row)">重新提交</button>
+        <button v-if="orderModule && row.status==='BOOKED'" :disabled="busy" @click="complete(row)">{{active==='rentals'?'确认归还':'确认拍摄完成'}}</button>
+        <button v-if="orderModule && row.status==='COMPLETED' && !reviewed(row)" :disabled="busy" @click="open('review',row)">发表评论</button>
+        <button v-if="active==='feedback'" :disabled="busy" @click="open('reply',row)">{{row.reply?'更新回复':'回复'}}</button>
+      </div>
+    </article>
+  </section>
+</main>
+<script src="https://unpkg.com/vue@3/dist/vue.global.prod.js"></script>
+<script>
+const field=(key,label,props={})=>({key,label,...props});
+const text=(key,label,max)=>field(key,label,{max});
+const long=(key,label,max)=>field(key,label,{long:true,max});
+const ref=(key,label,target)=>field(key,label,{ref:target});
+const date=(key,label)=>field(key,label,{type:'date'});
+const amount=(key,label)=>field(key,label,{type:'number',money:true});
+const statuses={PENDING:'待认证',APPROVED:'认证通过',REJECTED:'认证驳回',BOOKED:'已预约',COMPLETED:'已完成'};
+const category=ref('category_id','分类','categories'),name=text('name','名称',120);
+const description=long('description','介绍',1000),title=text('title','名称',150),status=field('status','状态');
+const modules={
+  categories:{label:'服装分类',action:'添加',catalog:true,fields:[name],read:[]},
+  clothes:{label:'服装信息',action:'添加',catalog:true,fields:[category,title,text('size_label','尺码',24),amount('daily_price','日租金'),description],
+    read:[category,text('size_label','尺码'),amount('daily_price','日租金'),description]},
+  photographers:{label:'摄影信息',action:'添加',catalog:true,fields:[name,text('specialty','擅长主题',150),description],read:[text('specialty','擅长主题'),description]},
+  appointments:{label:'摄影约拍',action:'预约',fields:[ref('photographerId','摄影师','photographers'),date('shootOn','拍摄日期'),long('notes','约拍说明')],
+    read:[date('shoot_on','拍摄日期'),text('notes','约拍说明'),status]},
+  rentals:{label:'租赁信息',action:'提交租赁',fields:[ref('clothesId','服装','clothes'),date('startOn','开始日期'),date('endOn','结束日期')],
+    read:[date('start_on','开始日期'),date('end_on','结束日期'),amount('cost','本单费用'),status]},
+  reviews:{label:'评论信息',fields:[],read:[field('kind','业务'),field('target_id','订单编号'),field('rating','星级'),text('content','内容')]},
+  wallet_entries:{label:'充值提现',action:'提交模拟操作',fields:[field('action','操作',{options:{recharge:'充值',withdraw:'提现'}}),amount('amount','金额')],
+    read:[amount('amount','余额变动'),text('created_at','记录时间')]},
+  profiles:{label:'认证信息',action:'提交认证',fields:[text('nickname','昵称',80),long('evidence','认证说明')],
+    read:[status,text('evidence','认证说明'),text('opinion','审核意见')]},
+  feedback:{label:'系统反馈',action:'提交反馈',fields:[long('content','问题或建议')],read:[text('content','内容'),text('reply','回复')]},
+};
+const kinds={rentals:'服装租赁',appointments:'摄影约拍',RECHARGE:'模拟充值',WITHDRAW:'模拟提现',RENTAL:'租赁扣款'};
+Vue.createApp({
+  data:()=>({modules,statuses,active:'clothes',data:Object.fromEntries(Object.keys(modules).map(key=>[key,[]])),
+    profileId:'',draft:{},editing:null,pending:null,rating:5,notes:'',filter:'',busy:false,failed:false,message:''}),
+  computed:{
+    current(){return this.data.profiles.find(row=>row.id===this.profileId);},
+    module(){return this.modules[this.active];},
+    orderModule(){return this.active==='rentals'||this.active==='appointments';},
+    visible(){
+      const query=this.filter.toLowerCase();
+      return this.data[this.active].filter(row=>[this.summary(row),...this.module.read.map(f=>this.display(row,f))]
+        .some(value=>String(value).toLowerCase().includes(query)));
+    },
+  },
+  mounted(){this.reset();this.run(this.load);},
+  methods:{
+    async api(path,method='GET',body){
+      const reply=await fetch('/api/'+path,{method,headers:{'Content-Type':'application/json'},body:JSON.stringify(body)});
+      if(!reply.ok){const issue=await reply.json().catch(()=>({}));throw Error(issue.error||'请求失败（HTTP '+reply.status+'）');}
+      if(method==='GET')return reply.json();
+    },
+    async run(action){
+      if(this.busy)return;
+      this.busy=true;this.failed=false;this.message='';
+      try{await action();}catch(e){this.failed=true;this.message=e.message;}finally{this.busy=false;}
+    },
+    async load(){
+      const personal=['rentals','appointments','wallet_entries'];
+      const keys=Object.keys(modules);
+      const rows=await Promise.all(keys.map(key=>personal.includes(key)
+        ?this.profileId?this.api(key+'?profile='+this.profileId):[]
+        :this.api(key)));
+      keys.forEach((key,index)=>this.data[key]=rows[index]);
+    },
+    changeProfile(){this.pending=null;return this.run(this.load);},
+    reset(){this.pending=null;this.editing=null;this.draft=Object.fromEntries(this.module.fields.map(f=>[f.key,'']));},
+    switchTab(key){this.active=key;this.filter='';this.message='';this.reset();},
+    prefill(key,field,id){this.switchTab(key);this.draft[field]=id;},
+    money(amount){return '¥'+Number(amount).toFixed(2);},
+    summary(row){return row.title||row.name||row.nickname||kinds[row.kind]||'记录 '+row.id;},
+    display(row,field){
+      const value=row[field.key];
+      if(field.ref){return this.data[field.ref].find(entry=>entry.id===value)?.name||value||'';}
+      if(field.key==='status')return statuses[value]||value;
+      if(field.key==='kind')return kinds[value]||value;
+      return field.money?this.money(value):value??'';
+    },
+    needProfile(approved=false){
+      if(!this.current)throw Error('请先选择用户');
+      if(approved&&this.current.status!=='APPROVED')throw Error('请先通过认证');
+    },
+    edit(row){this.pending=null;this.editing=row.id;this.draft=Object.fromEntries(this.module.fields.map(f=>[f.key,row[f.key]]));},
+    save(){return this.run(async()=>{
+      if(this.module.catalog)await this.api(this.active+(this.editing?'/'+this.editing:''),this.editing?'PUT':'POST',this.draft);
+      else if(this.active==='profiles')await this.api('profiles','POST',this.draft);
+      else if(this.active==='wallet_entries'){
+        this.needProfile(true);
+        await this.api('profiles/'+this.profileId+'/wallet/'+this.draft.action,'POST',{amount:String(this.draft.amount)});
+      }else{
+        this.needProfile(this.orderModule);
+        await this.api(this.active,'POST',{...this.draft,profileId:this.profileId});
+      }
+      await this.done('已保存');
+    });},
+    remove(row){
+      if(!confirm('确认删除这条记录？'))return;
+      return this.run(async()=>{await this.api(this.active+'/'+row.id,'DELETE');await this.done('已删除');});
+    },
+    complete(row){
+      if(!confirm(this.active==='rentals'?'确认已归还服装？':'确认约拍已完成？'))return;
+      return this.run(async()=>{await this.api(this.active+'/'+row.id+'/complete?profile='+this.profileId,'POST');await this.done('已完成');});
+    },
+    reviewed(row){return this.data.reviews.some(r=>r.kind===this.active&&r.target_id===row.id);},
+    open(kind,row,approved){
+      this.reset();
+      const labels={decision:['认证审核','审核意见'],reapply:['重新提交认证','补充认证说明'],review:['评价订单','评论内容'],reply:['回复反馈','回复内容']};
+      const [title,prompt]=labels[kind];
+      this.pending={kind,id:row.id,approved,title,prompt};this.rating=5;
+      this.notes=kind==='reply'?row.reply||'':kind==='reapply'?row.evidence:'';
+    },
+    savePending(){return this.run(async()=>{
+      const {kind,id,approved}=this.pending;
+      if(kind==='decision')await this.api('profiles/'+id+'/decision','POST',{approved,opinion:this.notes});
+      if(kind==='reapply')await this.api('profiles/'+id,'PUT',{evidence:this.notes});
+      if(kind==='review')await this.api('reviews','POST',{profileId:this.profileId,kind:this.active,targetId:id,rating:this.rating,content:this.notes});
+      if(kind==='reply')await this.api('feedback/'+id+'/reply','POST',{reply:this.notes});
+      await this.done('已保存');
+    });},
+    async done(message){this.reset();await this.load();this.message=message;},
+  },
+}).mount('#app');
+</script>
+</html>
